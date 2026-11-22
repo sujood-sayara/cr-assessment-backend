@@ -1,9 +1,5 @@
 # Implementation Notes
 
-> Fill this in as part of your submission. Aim for 1–2 pages of honest engineering notes — bullet points
-> are fine. This document is read alongside your code and is a meaningful part of the evaluation. Delete
-> these instructions before submitting.
-
 ## 1. What I changed
 <!-- A short summary of the changes you made, ideally grouped by task. What bugs did you fix, what did you
 implement, and why? -->
@@ -11,10 +7,14 @@ implement, and why? -->
 -
 
 ## 2. Domain model
-<!-- Describe the domain in your own words: the entities, the state machine, and how transitions are
-guarded. A small diagram or table is welcome. -->
+The purchasing process between a buyer organization and a vendor is managed through a Purchase Agreement, which defines the parties, item details (SKU, quantity, price), payment currency and total amount, and links to a buyer Budget (a separate entity with allocated, booked, spent and balance). Any changes to an active agreement must go through a Change Request (CR), where each CR belongs to exactly one organization and one agreement and follows the states shown in the workflow below until it reaches a terminal state (APPLIED, REJECTED or CANCELLED), after which it can't be changed.
 
--
+The CR workflow is governed by user policies and permissions, which control who can create, read, update, approve, and apply CRs (with read scope determining which CRs a user can see). Every state transition is recorded in the CR's audit trail.
+
+Any proposed agreement changes trigger a totals recalculation, producing `baselineTotal`, `newTotal`, and `delta`. The `delta` determines the approval route: a single approver if `|delta| ≤ threshold`, or a committee requiring a majority vote followed by the head's confirmation. If the `delta` is positive, a budget check is also performed when applying the changes.
+
+Note: The workflow diagram is based on the CR transition table.
+![State machine diagram](images/state-diagram.svg)
 
 ## 3. Invariants I enforce (and how)
 <!-- Which properties your implementation guarantees, and where in the code each one is enforced. -->
