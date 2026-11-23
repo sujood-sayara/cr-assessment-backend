@@ -4,7 +4,7 @@ import { CrStatus, CrAction } from './cr.enums';
 import { assertTransition } from './cr-state-machine';
 import { applyDeltaToBudget, computeTotals } from './cr-totals';
 import { Errors } from '../common/errors';
-import { ReqUser, hasPolicy } from '../common/policy';
+import { ReqUser, hasScopedPolicy, PolicyAction } from '../common/policy';
 import { CommitteeConfig, assertCanVote, buildCommittee, committeeOutcome, requiresCommittee } from './cr-committee';
 
 /**
@@ -21,11 +21,20 @@ export class CrService {
 		private readonly committeeConfig?: CommitteeConfig,
 	) {}
 
-	/** Load a CR for this user or throw NOT_FOUND. */
+	/**
+	 * Load a CR for this user or throw NOT_FOUND. A CR outside the user's read scope is reported as
+	 * NOT_FOUND (not FORBIDDEN) so callers can't tell whether it exists.
+	 */
 	private getOrThrow(user: ReqUser, id: string): ChangeRequest {
 		const cr = this.repo.findOne(user, id);
-		if (!cr) throw Errors.notFound(`CR ${id} not found`);
+		if (!cr || !this.canRead(user, cr)) {
+			throw Errors.notFound(`CR ${id} not found`);
+		}
 		return cr;
+	}
+
+	private canRead(user: ReqUser, cr: ChangeRequest): boolean {
+		return hasScopedPolicy(user, PolicyAction.READ, cr);
 	}
 
 	/** Apply a legal transition and append an immutable audit entry. Provided helper. */
@@ -39,14 +48,16 @@ export class CrService {
 
 	submit(user: ReqUser, id: string, at: string): ChangeRequest {
 		const cr = this.getOrThrow(user, id);
-		if (!hasPolicy(user, 'cr_u_u') && !hasPolicy(user, 'cr_u_o')) throw Errors.forbidden('Cannot submit');
+		if (!hasScopedPolicy(user, PolicyAction.UPDATE, cr)) {
+			throw Errors.forbidden('Cannot submit');
+		}
 		this.transition(cr, CrStatus.SUBMITTED, CrAction.SUBMIT, user.id, at);
 		return this.repo.save(cr);
 	}
 
 	sendForApproval(user: ReqUser, id: string, at: string): ChangeRequest {
 		const cr = this.getOrThrow(user, id);
-		if (!hasPolicy(user, 'cr_u_u') && !hasPolicy(user, 'cr_u_o') && !hasPolicy(user, 'cr_u_w')) {
+		if (!hasScopedPolicy(user, PolicyAction.UPDATE, cr)) {
 			throw Errors.forbidden('Cannot send for approval');
 		}
 
@@ -67,7 +78,7 @@ export class CrService {
 
 	approve(user: ReqUser, id: string, at: string): ChangeRequest {
 		const cr = this.getOrThrow(user, id);
-		if (!hasPolicy(user, 'cr_a_u') && !hasPolicy(user, 'cr_a_o') && !hasPolicy(user, 'cr_a_w')) {
+		if (!hasScopedPolicy(user, PolicyAction.APPROVE, cr)) {
 			throw Errors.forbidden('Cannot approve');
 		}
 		if (cr.createdBy === user.id) {
@@ -94,7 +105,7 @@ export class CrService {
 
 	castVote(user: ReqUser, id: string, decision: 'APPROVE' | 'REJECT', at: string): ChangeRequest {
 		const cr = this.getOrThrow(user, id);
-		if (!hasPolicy(user, 'cr_a_u') && !hasPolicy(user, 'cr_a_o') && !hasPolicy(user, 'cr_a_w')) {
+		if (!hasScopedPolicy(user, PolicyAction.APPROVE, cr)) {
 			throw Errors.forbidden('Cannot cast vote');
 		}
 
@@ -127,7 +138,7 @@ export class CrService {
 
 	returnToDraft(user: ReqUser, id: string, at: string): ChangeRequest {
 		const cr = this.getOrThrow(user, id);
-		if (!hasPolicy(user, 'cr_a_u') && !hasPolicy(user, 'cr_a_o') && !hasPolicy(user, 'cr_a_w')) {
+		if (!hasScopedPolicy(user, PolicyAction.UPDATE, cr)) {
 			throw Errors.forbidden('Cannot return to draft');
 		}
 		this.transition(cr, CrStatus.RETURNED, CrAction.RETURN, user.id, at);
@@ -139,7 +150,7 @@ export class CrService {
 
 	reject(user: ReqUser, id: string, at: string): ChangeRequest {
 		const cr = this.getOrThrow(user, id);
-		if (!hasPolicy(user, 'cr_a_u') && !hasPolicy(user, 'cr_a_o') && !hasPolicy(user, 'cr_a_w')) {
+		if (!hasScopedPolicy(user, PolicyAction.APPROVE, cr)) {
 			throw Errors.forbidden('Cannot reject');
 		}
 		this.transition(cr, CrStatus.REJECTED, CrAction.REJECT, user.id, at);
@@ -148,7 +159,7 @@ export class CrService {
 
 	cancel(user: ReqUser, id: string, at: string): ChangeRequest {
 		const cr = this.getOrThrow(user, id);
-		if (!hasPolicy(user, 'cr_u_u') && !hasPolicy(user, 'cr_u_o') && !hasPolicy(user, 'cr_u_w')) {
+		if (!hasScopedPolicy(user, PolicyAction.UPDATE, cr)) {
 			throw Errors.forbidden('Cannot cancel');
 		}
 		this.transition(cr, CrStatus.CANCELLED, CrAction.CANCEL, user.id, at);
@@ -157,7 +168,7 @@ export class CrService {
 
 	apply(user: ReqUser, id: string, at: string): ChangeRequest {
 		const cr = this.getOrThrow(user, id);
-		if (!hasPolicy(user, 'cr_x_u') && !hasPolicy(user, 'cr_x_o') && !hasPolicy(user, 'cr_x_w')) {
+		if (!hasScopedPolicy(user, PolicyAction.APPLY, cr)) {
 			throw Errors.forbidden('Cannot apply');
 		}
 		assertTransition(cr.status, CrStatus.APPLIED);
@@ -215,15 +226,15 @@ export class CrService {
 
 	/** List the CRs this user is allowed to see. Honor the user's read scope (u/w/o). */
 	list(user: ReqUser): ChangeRequest[] {
-		// TODO: org scoping happens in the repo; narrow further by the caller's read scope.
-		return this.repo.list(user);
+		return this.repo.list(user).filter((cr) => this.canRead(user, cr));
 	}
 
 	/** Recompute and persist totals for a CR (used by tests and before routing). Provided. */
 	recomputeTotals(user: ReqUser, id: string): ChangeRequest {
 		const cr = this.getOrThrow(user, id);
-		const agreement = this.agreements.get(cr.agreementId);
-		if (!agreement) throw Errors.notFound('Agreement not found');
+		if (!hasScopedPolicy(user, PolicyAction.UPDATE, cr)) {
+			throw Errors.forbidden('Cannot recompute totals');
+		}
 		cr.totals = this.getTotals(cr);
 		return this.repo.save(cr);
 	}

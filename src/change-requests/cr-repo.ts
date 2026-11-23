@@ -23,7 +23,8 @@ export class CrRepo {
 	}
 
 	findOne(user: ReqUser, id: string): ChangeRequest | undefined {
-		return this.store.get(id);
+		const scopedCRs = this.scoped(user, [...this.store.values()]);
+		return scopedCRs.find((cr) => cr.id === id) ?? undefined;
 	}
 
 	save(cr: ChangeRequest): ChangeRequest {
