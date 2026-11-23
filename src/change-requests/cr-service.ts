@@ -5,6 +5,7 @@ import { assertTransition } from './cr-state-machine';
 import { applyDeltaToBudget, computeTotals } from './cr-totals';
 import { Errors } from '../common/errors';
 import { ReqUser, hasPolicy } from '../common/policy';
+import { CommitteeConfig, assertCanVote, buildCommittee, committeeOutcome, requiresCommittee } from './cr-committee';
 
 /**
  * Orchestrates CR actions. The transition + audit helper is provided; the action methods are
@@ -17,7 +18,7 @@ export class CrService {
 		private readonly agreements: Map<string, PurchaseAgreement>,
 		private readonly budgets: Map<string, Budget>,
 		// Committee membership used when routing large changes to a vote (Task 3).
-		private readonly committeeConfig?: { members: string[]; head: string },
+		private readonly committeeConfig?: CommitteeConfig,
 	) {}
 
 	/** Load a CR for this user or throw NOT_FOUND. */
@@ -49,7 +50,18 @@ export class CrService {
 			throw Errors.forbidden('Cannot send for approval');
 		}
 
+		assertTransition(cr.status, CrStatus.PENDING_APPROVAL);
+		const totals = this.getTotals(cr);
+		const needsCommittee = requiresCommittee(totals.delta);
+		if (needsCommittee) {
+			buildCommittee(this.committeeConfig);
+		}
+
 		this.transition(cr, CrStatus.PENDING_APPROVAL, CrAction.SEND_FOR_APPROVAL, user.id, at);
+		if (needsCommittee) {
+			this.routeToCommittee(cr, totals, user.id, at, `|delta| ${Math.abs(totals.delta)} > ${COMMITTEE_DELTA_THRESHOLD}`);
+		}
+		cr.totals = totals;
 		return this.repo.save(cr);
 	}
 
@@ -61,14 +73,56 @@ export class CrService {
 		if (cr.createdBy === user.id) {
 			throw Errors.forbidden('Cannot approve your own change request');
 		}
-		this.transition(cr, CrStatus.APPROVED, CrAction.APPROVE, user.id, at);
-		cr.approvals = [...cr.approvals, { userId: user.id, action: CrAction.APPROVE, at }];
+		assertTransition(cr.status, CrStatus.APPROVED);
+
+		const totals = this.getTotals(cr);
+		if (requiresCommittee(totals.delta)) {
+			this.routeToCommittee(
+				cr,
+				totals,
+				user.id,
+				at,
+				`|delta| ${Math.abs(totals.delta)} > ${COMMITTEE_DELTA_THRESHOLD}; routed to committee by approver`,
+			);
+		} else {
+			this.transition(cr, CrStatus.APPROVED, CrAction.APPROVE, user.id, at);
+			cr.approvals = [...cr.approvals, { userId: user.id, action: CrAction.APPROVE, at }];
+		}
+		cr.totals = totals;
 		return this.repo.save(cr);
 	}
 
 	castVote(user: ReqUser, id: string, decision: 'APPROVE' | 'REJECT', at: string): ChangeRequest {
-		// TODO: only committee members may vote; resolve on majority + head decision.
-		throw Errors.validation('castVote not implemented');
+		const cr = this.getOrThrow(user, id);
+		if (!hasPolicy(user, 'cr_a_u') && !hasPolicy(user, 'cr_a_o') && !hasPolicy(user, 'cr_a_w')) {
+			throw Errors.forbidden('Cannot cast vote');
+		}
+
+		assertCanVote(cr, user);
+		cr.committee.votes = [...cr.committee.votes, { userId: user.id, decision, at }];
+
+		if (decision === 'APPROVE') {
+			cr.approvals = [...cr.approvals, { userId: user.id, action: CrAction.CAST_VOTE, at }];
+		}
+
+		const outcome = committeeOutcome(cr.committee);
+		if (outcome !== 'PENDING') {
+			cr.committee.resolvedAt = at;
+			const { votes, members, head } = cr.committee;
+			const approvedCount = votes.filter((v) => v.decision === 'APPROVE').length;
+			const headVote = votes.find((v) => v.userId === head)?.decision ?? 'NONE';
+			const note = `${approvedCount}/${members.length} approved, head ${headVote}`;
+			this.transition(cr, CrStatus.COMMITTEE_DECISION, CrAction.RESOLVE_COMMITTEE, user.id, at, note);
+			this.transition(
+				cr,
+				outcome === 'APPROVED' ? CrStatus.APPROVED : CrStatus.REJECTED,
+				CrAction.RESOLVE_COMMITTEE,
+				user.id,
+				at,
+				`Committee ${outcome}`,
+			);
+		}
+		return this.repo.save(cr);
 	}
 
 	returnToDraft(user: ReqUser, id: string, at: string): ChangeRequest {
@@ -110,7 +164,7 @@ export class CrService {
 
 		const agreement = this.getAgreementOrThrow(cr);
 		const budget = this.getBudgetOrThrow(agreement);
-		const totals = computeTotals(agreement, cr);
+		const totals = this.getTotals(cr);
 		if (totals.delta > 0 && budget.balance < totals.delta) {
 			throw Errors.insufficientBudget(`Budget balance ${budget.balance} cannot cover change delta ${totals.delta}`);
 		}
@@ -140,6 +194,20 @@ export class CrService {
 		this.budgets.set(updatedBudget.id, updatedBudget);
 	}
 
+	private getTotals(cr: ChangeRequest): ChangeRequest['totals'] {
+		return computeTotals(this.getAgreementOrThrow(cr), cr);
+	}
+
+	/** Route a PENDING_APPROVAL CR to the committee. All validation happens before any mutation. */
+	private routeToCommittee(cr: ChangeRequest, totals: ChangeRequest['totals'], userId: string, at: string, note: string): void {
+		assertTransition(cr.status, CrStatus.COMMITTEE_VOTING);
+		const committee = buildCommittee(this.committeeConfig);
+
+		cr.totals = totals;
+		cr.committee = committee;
+		this.transition(cr, CrStatus.COMMITTEE_VOTING, CrAction.SEND_FOR_APPROVAL, userId, at, note);
+	}
+
 	/** Read a single CR. */
 	get(user: ReqUser, id: string): ChangeRequest {
 		return this.getOrThrow(user, id);
@@ -156,7 +224,7 @@ export class CrService {
 		const cr = this.getOrThrow(user, id);
 		const agreement = this.agreements.get(cr.agreementId);
 		if (!agreement) throw Errors.notFound('Agreement not found');
-		cr.totals = computeTotals(agreement, cr);
+		cr.totals = this.getTotals(cr);
 		return this.repo.save(cr);
 	}
 }

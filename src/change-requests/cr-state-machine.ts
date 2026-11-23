@@ -15,7 +15,7 @@ export const LEGAL_TRANSITIONS: Partial<Record<CrStatus, CrStatus[]>> = {
 	[CrStatus.DRAFT]: [CrStatus.SUBMITTED, CrStatus.CANCELLED],
 	[CrStatus.SUBMITTED]: [CrStatus.PENDING_APPROVAL, CrStatus.CANCELLED],
 	[CrStatus.PENDING_APPROVAL]: [CrStatus.APPROVED, CrStatus.COMMITTEE_VOTING, CrStatus.RETURNED, CrStatus.REJECTED],
-	[CrStatus.COMMITTEE_VOTING]: [CrStatus.COMMITTEE_DECISION],
+	[CrStatus.COMMITTEE_VOTING]: [CrStatus.COMMITTEE_DECISION, CrStatus.CANCELLED],
 	[CrStatus.COMMITTEE_DECISION]: [CrStatus.APPROVED, CrStatus.REJECTED],
 	[CrStatus.APPROVED]: [CrStatus.APPLIED],
 	[CrStatus.RETURNED]: [CrStatus.DRAFT],
