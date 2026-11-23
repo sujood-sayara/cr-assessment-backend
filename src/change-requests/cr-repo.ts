@@ -1,5 +1,6 @@
 import { ChangeRequest } from './cr.types';
 import { ReqUser } from '../common/policy';
+import { Errors } from '../common/errors';
 
 /**
  * Minimal in-memory repository standing in for the Mongoose data layer. In the full scaffold this
@@ -23,12 +24,18 @@ export class CrRepo {
 	}
 
 	findOne(user: ReqUser, id: string): ChangeRequest | undefined {
-		const scopedCRs = this.scoped(user, [...this.store.values()]);
-		return scopedCRs.find((cr) => cr.id === id) ?? undefined;
+		const cr = this.scoped(user, [...this.store.values()]).find((c) => c.id === id);
+		return cr ? { ...cr } : undefined;
 	}
 
+	/** Persist a CR and bump its version. Throws CONFLICT if it was changed since it was loaded. */
 	save(cr: ChangeRequest): ChangeRequest {
-		this.store.set(cr.id, { ...cr });
-		return cr;
+		const current = this.store.get(cr.id);
+		if (current && current.version !== cr.version) {
+			throw Errors.conflict(`CR ${cr.id} was modified (version ${cr.version}, current ${current.version})`);
+		}
+		const saved = { ...cr, version: current ? current.version + 1 : cr.version };
+		this.store.set(cr.id, saved);
+		return saved;
 	}
 }

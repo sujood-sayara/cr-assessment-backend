@@ -180,11 +180,12 @@ export class CrService {
 			throw Errors.insufficientBudget(`Budget balance ${budget.balance} cannot cover change delta ${totals.delta}`);
 		}
 
-		const updatedBudget = applyDeltaToBudget(budget, totals.delta);
-		this.saveBudget(updatedBudget);
 		cr.totals = totals;
 		this.transition(cr, CrStatus.APPLIED, CrAction.APPLY, user.id, at);
-		return this.repo.save(cr);
+		// Save the CR first: if its version is stale this throws CONFLICT before the budget moves.
+		const saved = this.repo.save(cr);
+		this.saveBudget(applyDeltaToBudget(budget, totals.delta));
+		return saved;
 	}
 
 	private getBudgetOrThrow(agreement: PurchaseAgreement): Budget {
