@@ -2,7 +2,7 @@ import { CrRepo } from './cr-repo';
 import { ChangeRequest, Budget, PurchaseAgreement, COMMITTEE_DELTA_THRESHOLD } from './cr.types';
 import { CrStatus, CrAction } from './cr.enums';
 import { assertTransition } from './cr-state-machine';
-import { computeAgreementBudget, computeTotals } from './cr-totals';
+import { applyDeltaToBudget, computeTotals } from './cr-totals';
 import { Errors } from '../common/errors';
 import { ReqUser, hasPolicy } from '../common/policy';
 
@@ -18,7 +18,7 @@ export class CrService {
 		private readonly budgets: Map<string, Budget>,
 		// Committee membership used when routing large changes to a vote (Task 3).
 		private readonly committeeConfig?: { members: string[]; head: string },
-	) {}
+	) { }
 
 	/** Load a CR for this user or throw NOT_FOUND. */
 	private getOrThrow(user: ReqUser, id: string): ChangeRequest {
@@ -100,6 +100,7 @@ export class CrService {
 		this.transition(cr, CrStatus.CANCELLED, CrAction.CANCEL, user.id, at);
 		return this.repo.save(cr);
 	}
+
 	apply(user: ReqUser, id: string, at: string): ChangeRequest {
 		const cr = this.getOrThrow(user, id);
 		if (!hasPolicy(user, 'cr_x_u') && !hasPolicy(user, 'cr_x_o') && !hasPolicy(user, 'cr_x_w')) {
@@ -107,27 +108,28 @@ export class CrService {
 		}
 		assertTransition(cr.status, CrStatus.APPLIED);
 
-		const agreement = this.getAgreement(cr);
-		const budget = this.getAgreementBudget(agreement);
+		const agreement = this.getAgreementOrThrow(cr);
+		const budget = this.getBudgetOrThrow(agreement);
 		const totals = computeTotals(agreement, cr);
-		if (totals.delta > 0 && totals.delta > budget.balance) {
+		if (totals.delta > 0 && budget.balance < totals.delta) {
 			throw Errors.insufficientBudget(`Budget balance ${budget.balance} cannot cover change delta ${totals.delta}`);
 		}
-		const updatedBudget = computeAgreementBudget(budget, totals.delta);
-		this.setUpdatedBudget(updatedBudget);
-		cr.totals = totals;
 
+
+		const updatedBudget = applyDeltaToBudget(budget, totals.delta);
+		this.saveBudget(updatedBudget);
+		cr.totals = totals;
 		this.transition(cr, CrStatus.APPLIED, CrAction.APPLY, user.id, at);
 		return this.repo.save(cr);
 	}
 
-	private getAgreementBudget(agreement: PurchaseAgreement): Budget {
+	private getBudgetOrThrow(agreement: PurchaseAgreement): Budget {
 		const budget = this.budgets.get(agreement.budgetId);
 		if (!budget) throw Errors.notFound('Budget not found');
 		return budget;
 	}
 
-	private getAgreement(cr: ChangeRequest): PurchaseAgreement {
+	private getAgreementOrThrow(cr: ChangeRequest): PurchaseAgreement {
 		const agreement = this.agreements.get(cr.agreementId);
 		if (!agreement) {
 			throw Errors.notFound('Agreement not found');
@@ -135,7 +137,7 @@ export class CrService {
 		return agreement;
 	}
 
-	private setUpdatedBudget(updatedBudget: Budget): void {
+	private saveBudget(updatedBudget: Budget): void {
 		this.budgets.set(updatedBudget.id, updatedBudget);
 	}
 

@@ -24,7 +24,7 @@ export function computeTotals(agreement: PurchaseAgreement, cr: Pick<ChangeReque
 	return { baselineTotal, newTotal, delta };
 }
 
-export function computeAgreementBudget(budget: Budget, delta: number): Budget {
+export function applyDeltaToBudget(budget: Budget, delta: number): Budget {
 	const balance = round2(budget.balance - delta);
 	const booked = round2(budget.booked + delta);
 	return { ...budget, balance, booked };
