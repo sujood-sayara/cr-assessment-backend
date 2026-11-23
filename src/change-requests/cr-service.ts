@@ -18,7 +18,7 @@ export class CrService {
 		private readonly budgets: Map<string, Budget>,
 		// Committee membership used when routing large changes to a vote (Task 3).
 		private readonly committeeConfig?: { members: string[]; head: string },
-	) { }
+	) {}
 
 	/** Load a CR for this user or throw NOT_FOUND. */
 	private getOrThrow(user: ReqUser, id: string): ChangeRequest {
@@ -114,7 +114,6 @@ export class CrService {
 		if (totals.delta > 0 && budget.balance < totals.delta) {
 			throw Errors.insufficientBudget(`Budget balance ${budget.balance} cannot cover change delta ${totals.delta}`);
 		}
-
 
 		const updatedBudget = applyDeltaToBudget(budget, totals.delta);
 		this.saveBudget(updatedBudget);
