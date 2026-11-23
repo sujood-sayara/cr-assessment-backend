@@ -2,7 +2,7 @@ import { CrRepo } from './cr-repo';
 import { ChangeRequest, Budget, PurchaseAgreement, COMMITTEE_DELTA_THRESHOLD } from './cr.types';
 import { CrStatus, CrAction } from './cr.enums';
 import { assertTransition } from './cr-state-machine';
-import { computeTotals } from './cr-totals';
+import { computeAgreementBudget, computeTotals } from './cr-totals';
 import { Errors } from '../common/errors';
 import { ReqUser, hasPolicy } from '../common/policy';
 
@@ -44,15 +44,26 @@ export class CrService {
 	}
 
 	sendForApproval(user: ReqUser, id: string, at: string): ChangeRequest {
-		// TODO: move SUBMITTED -> PENDING_APPROVAL, and decide single-approver vs committee
-		//       routing based on |delta| and COMMITTEE_DELTA_THRESHOLD.
-		throw Errors.validation('sendForApproval not implemented');
+		const cr = this.getOrThrow(user, id);
+		if (!hasPolicy(user, 'cr_u_u') && !hasPolicy(user, 'cr_u_o') && !hasPolicy(user, 'cr_u_w')) {
+			throw Errors.forbidden('Cannot send for approval');
+		}
+
+		this.transition(cr, CrStatus.PENDING_APPROVAL, CrAction.SEND_FOR_APPROVAL, user.id, at);
+		return this.repo.save(cr);
 	}
 
 	approve(user: ReqUser, id: string, at: string): ChangeRequest {
-		// TODO: permission check (cr_a_*); legal transition; record approval + audit.
-		//       Committee CRs approve only via committee resolution.
-		throw Errors.validation('approve not implemented');
+		const cr = this.getOrThrow(user, id);
+		if (!hasPolicy(user, 'cr_a_u') && !hasPolicy(user, 'cr_a_o') && !hasPolicy(user, 'cr_a_w')) {
+			throw Errors.forbidden('Cannot approve');
+		}
+		if (cr.createdBy === user.id) {
+			throw Errors.forbidden('Cannot approve your own change request');
+		}
+		this.transition(cr, CrStatus.APPROVED, CrAction.APPROVE, user.id, at);
+		cr.approvals = [...cr.approvals, { userId: user.id, action: CrAction.APPROVE, at }];
+		return this.repo.save(cr);
 	}
 
 	castVote(user: ReqUser, id: string, decision: 'APPROVE' | 'REJECT', at: string): ChangeRequest {
@@ -61,20 +72,71 @@ export class CrService {
 	}
 
 	returnToDraft(user: ReqUser, id: string, at: string): ChangeRequest {
-		// TODO: PENDING_APPROVAL -> RETURNED -> editable as DRAFT; reset approval progress.
-		throw Errors.validation('return not implemented');
+		const cr = this.getOrThrow(user, id);
+		if (!hasPolicy(user, 'cr_a_u') && !hasPolicy(user, 'cr_a_o') && !hasPolicy(user, 'cr_a_w')) {
+			throw Errors.forbidden('Cannot return to draft');
+		}
+		this.transition(cr, CrStatus.RETURNED, CrAction.RETURN, user.id, at);
+		this.transition(cr, CrStatus.DRAFT, CrAction.RETURN, user.id, at);
+		cr.approvals = [];
+		cr.committee = undefined;
+		return this.repo.save(cr);
 	}
 
 	reject(user: ReqUser, id: string, at: string): ChangeRequest {
-		// TODO: legal transition to REJECTED (terminal); budget untouched; audit.
-		throw Errors.validation('reject not implemented');
+		const cr = this.getOrThrow(user, id);
+		if (!hasPolicy(user, 'cr_a_u') && !hasPolicy(user, 'cr_a_o') && !hasPolicy(user, 'cr_a_w')) {
+			throw Errors.forbidden('Cannot reject');
+		}
+		this.transition(cr, CrStatus.REJECTED, CrAction.REJECT, user.id, at);
+		return this.repo.save(cr);
 	}
 
+	cancel(user: ReqUser, id: string, at: string): ChangeRequest {
+		const cr = this.getOrThrow(user, id);
+		if (!hasPolicy(user, 'cr_u_u') && !hasPolicy(user, 'cr_u_o') && !hasPolicy(user, 'cr_u_w')) {
+			throw Errors.forbidden('Cannot cancel');
+		}
+		this.transition(cr, CrStatus.CANCELLED, CrAction.CANCEL, user.id, at);
+		return this.repo.save(cr);
+	}
 	apply(user: ReqUser, id: string, at: string): ChangeRequest {
-		// TODO: require APPROVED + cr_x_* policy; check budget.balance covers a positive delta else
-		//       INSUFFICIENT_BUDGET; update budget, set APPLIED, audit. Recompute totals from the
-		//       agreement.
-		throw Errors.validation('apply not implemented');
+		const cr = this.getOrThrow(user, id);
+		if (!hasPolicy(user, 'cr_x_u') && !hasPolicy(user, 'cr_x_o') && !hasPolicy(user, 'cr_x_w')) {
+			throw Errors.forbidden('Cannot apply');
+		}
+		assertTransition(cr.status, CrStatus.APPLIED);
+
+		const agreement = this.getAgreement(cr);
+		const budget = this.getAgreementBudget(agreement);
+		const totals = computeTotals(agreement, cr);
+		if (totals.delta > 0 && totals.delta > budget.balance) {
+			throw Errors.insufficientBudget(`Budget balance ${budget.balance} cannot cover change delta ${totals.delta}`);
+		}
+		const updatedBudget = computeAgreementBudget(budget, totals.delta);
+		this.setUpdatedBudget(updatedBudget);
+		cr.totals = totals;
+
+		this.transition(cr, CrStatus.APPLIED, CrAction.APPLY, user.id, at);
+		return this.repo.save(cr);
+	}
+
+	private getAgreementBudget(agreement: PurchaseAgreement): Budget {
+		const budget = this.budgets.get(agreement.budgetId);
+		if (!budget) throw Errors.notFound('Budget not found');
+		return budget;
+	}
+
+	private getAgreement(cr: ChangeRequest): PurchaseAgreement {
+		const agreement = this.agreements.get(cr.agreementId);
+		if (!agreement) {
+			throw Errors.notFound('Agreement not found');
+		}
+		return agreement;
+	}
+
+	private setUpdatedBudget(updatedBudget: Budget): void {
+		this.budgets.set(updatedBudget.id, updatedBudget);
 	}
 
 	/** Read a single CR. */

@@ -1,4 +1,4 @@
-import { ChangeRequest, LineItem, PurchaseAgreement } from './cr.types';
+import { Budget, ChangeRequest, LineItem, PurchaseAgreement } from './cr.types';
 import { lineTotal, round2, sumMoney } from '../common/money.util';
 
 /**
@@ -22,4 +22,10 @@ export function computeTotals(agreement: PurchaseAgreement, cr: Pick<ChangeReque
 	const newTotal = computeNewTotal(agreement, cr.draftChanges?.lineItems);
 	const delta = round2(newTotal - baselineTotal);
 	return { baselineTotal, newTotal, delta };
+}
+
+export function computeAgreementBudget(budget: Budget, delta: number): Budget {
+	const balance = round2(budget.balance - delta);
+	const booked = round2(budget.booked + delta);
+	return { ...budget, balance, booked };
 }
