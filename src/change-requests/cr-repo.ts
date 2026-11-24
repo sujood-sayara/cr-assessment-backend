@@ -20,7 +20,7 @@ export class CrRepo {
 	}
 
 	list(user: ReqUser): ChangeRequest[] {
-		return this.scoped(user, [...this.store.values()]);
+		return this.scoped(user, [...this.store.values()]).map((cr) => ({ ...cr }));
 	}
 
 	findOne(user: ReqUser, id: string): ChangeRequest | undefined {

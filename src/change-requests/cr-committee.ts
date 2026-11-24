@@ -1,6 +1,6 @@
 import { Errors } from '../common/errors';
 import { ReqUser } from '../common/policy';
-import { CrStatus } from './cr.enums';
+import { CrStatus, isTerminal } from './cr.enums';
 import { ChangeRequest, Committee, COMMITTEE_DELTA_THRESHOLD } from './cr.types';
 
 export type CommitteeOutcome = 'APPROVED' | 'REJECTED' | 'PENDING';
@@ -49,6 +49,7 @@ export function committeeOutcome(committee: Committee): CommitteeOutcome {
 }
 
 export function assertCanVote(cr: ChangeRequest, user: ReqUser): void {
+	if (isTerminal(cr.status)) throw Errors.terminal(`Cannot vote on a ${cr.status} change request`);
 	if (cr.status !== CrStatus.COMMITTEE_VOTING) {
 		throw Errors.illegalTransition(`Cannot vote on a ${cr.status} change request; voting requires COMMITTEE_VOTING`);
 	}

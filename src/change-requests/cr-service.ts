@@ -1,16 +1,17 @@
 import { CrRepo } from './cr-repo';
-import { ChangeRequest, Budget, PurchaseAgreement, COMMITTEE_DELTA_THRESHOLD } from './cr.types';
-import { CrStatus, CrAction } from './cr.enums';
+import { ChangeRequest, Budget, Committee, PurchaseAgreement, COMMITTEE_DELTA_THRESHOLD } from './cr.types';
+import { CrStatus, CrAction, isTerminal } from './cr.enums';
 import { assertTransition } from './cr-state-machine';
-import { applyDeltaToBudget, computeTotals } from './cr-totals';
+import { applyDeltaToBudget, computeTotals, sameTotals } from './cr-totals';
 import { Errors } from '../common/errors';
 import { ReqUser, hasScopedPolicy, PolicyAction } from '../common/policy';
 import { CommitteeConfig, assertCanVote, buildCommittee, committeeOutcome, requiresCommittee } from './cr-committee';
 
+/** Statuses whose totals may still be recomputed: no approval decision has been made yet. */
+const RECOMPUTABLE_STATUSES = [CrStatus.DRAFT, CrStatus.SUBMITTED, CrStatus.PENDING_APPROVAL];
+
 /**
- * Orchestrates CR actions. The transition + audit helper is provided; the action methods are
- * STUBS for you to implement (see `../../CANDIDATE_BRIEF.md`). Make the workflow correct, safe,
- * and complete.
+ * Orchestrates CR actions. The transition + audit helper is provided
  */
 export class CrService {
 	constructor(
@@ -44,13 +45,12 @@ export class CrService {
 		cr.audit = [...cr.audit, { action, byUserId, at, note }];
 	}
 
-	// ---- Actions to implement -------------------------------------------------------------
-
 	submit(user: ReqUser, id: string, at: string): ChangeRequest {
 		const cr = this.getOrThrow(user, id);
 		if (!hasScopedPolicy(user, PolicyAction.UPDATE, cr)) {
 			throw Errors.forbidden('Cannot submit');
 		}
+		this.assertValidDraftChanges(cr.draftChanges);
 		this.transition(cr, CrStatus.SUBMITTED, CrAction.SUBMIT, user.id, at);
 		return this.repo.save(cr);
 	}
@@ -63,16 +63,14 @@ export class CrService {
 
 		assertTransition(cr.status, CrStatus.PENDING_APPROVAL);
 		const totals = this.getTotals(cr);
-		const needsCommittee = requiresCommittee(totals.delta);
-		if (needsCommittee) {
-			buildCommittee(this.committeeConfig);
-		}
+		// Build (and validate) the committee before any change, so a bad config leaves the CR untouched.
+		const committee = requiresCommittee(totals.delta) ? buildCommittee(this.committeeConfig) : undefined;
 
-		this.transition(cr, CrStatus.PENDING_APPROVAL, CrAction.SEND_FOR_APPROVAL, user.id, at);
-		if (needsCommittee) {
-			this.routeToCommittee(cr, totals, user.id, at, `|delta| ${Math.abs(totals.delta)} > ${COMMITTEE_DELTA_THRESHOLD}`);
-		}
 		cr.totals = totals;
+		this.transition(cr, CrStatus.PENDING_APPROVAL, CrAction.SEND_FOR_APPROVAL, user.id, at);
+		if (committee) {
+			this.routeToCommittee(cr, committee, user.id, at, `|delta| ${Math.abs(totals.delta)} > ${COMMITTEE_DELTA_THRESHOLD}`);
+		}
 		return this.repo.save(cr);
 	}
 
@@ -87,19 +85,16 @@ export class CrService {
 		assertTransition(cr.status, CrStatus.APPROVED);
 
 		const totals = this.getTotals(cr);
-		if (requiresCommittee(totals.delta)) {
-			this.routeToCommittee(
-				cr,
-				totals,
-				user.id,
-				at,
-				`|delta| ${Math.abs(totals.delta)} > ${COMMITTEE_DELTA_THRESHOLD}; routed to committee by approver`,
-			);
+		const committee = requiresCommittee(totals.delta) ? buildCommittee(this.committeeConfig) : undefined;
+
+		cr.totals = totals;
+		if (committee) {
+			const note = `|delta| ${Math.abs(totals.delta)} > ${COMMITTEE_DELTA_THRESHOLD}; routed to committee by approver`;
+			this.routeToCommittee(cr, committee, user.id, at, note);
 		} else {
 			this.transition(cr, CrStatus.APPROVED, CrAction.APPROVE, user.id, at);
 			cr.approvals = [...cr.approvals, { userId: user.id, action: CrAction.APPROVE, at }];
 		}
-		cr.totals = totals;
 		return this.repo.save(cr);
 	}
 
@@ -110,16 +105,17 @@ export class CrService {
 		}
 
 		assertCanVote(cr, user);
-		cr.committee.votes = [...cr.committee.votes, { userId: user.id, decision, at }];
+		const committee = { ...cr.committee, votes: [...cr.committee.votes, { userId: user.id, decision, at }] };
+		cr.committee = committee;
 
 		if (decision === 'APPROVE') {
 			cr.approvals = [...cr.approvals, { userId: user.id, action: CrAction.CAST_VOTE, at }];
 		}
 
-		const outcome = committeeOutcome(cr.committee);
+		const outcome = committeeOutcome(committee);
 		if (outcome !== 'PENDING') {
-			cr.committee.resolvedAt = at;
-			const { votes, members, head } = cr.committee;
+			committee.resolvedAt = at;
+			const { votes, members, head } = committee;
 			const approvedCount = votes.filter((v) => v.decision === 'APPROVE').length;
 			const headVote = votes.find((v) => v.userId === head)?.decision ?? 'NONE';
 			const note = `${approvedCount}/${members.length} approved, head ${headVote}`;
@@ -175,28 +171,56 @@ export class CrService {
 
 		const agreement = this.getAgreementOrThrow(cr);
 		const budget = this.getBudgetOrThrow(agreement);
+
 		const totals = this.getTotals(cr);
+
+		// Check that the agreement totals haven't changed since the CR was approved. If it has, the CR is stale
+		if (!sameTotals(totals, cr.totals)) {
+			throw Errors.conflict(
+				`Agreement ${agreement.id} changed since this CR was approved (approved delta ${cr.totals.delta}, now ${totals.delta}); ` +
+					'cancel or reject it and raise a new CR',
+			);
+		}
 		if (totals.delta > 0 && budget.balance < totals.delta) {
 			throw Errors.insufficientBudget(`Budget balance ${budget.balance} cannot cover change delta ${totals.delta}`);
 		}
 
-		cr.totals = totals;
 		this.transition(cr, CrStatus.APPLIED, CrAction.APPLY, user.id, at);
-		// Save the CR first: if its version is stale this throws CONFLICT before the budget moves.
 		const saved = this.repo.save(cr);
 		this.saveBudget(applyDeltaToBudget(budget, totals.delta));
+		this.saveAgreement(this.applyChangesToAgreement(agreement, cr.draftChanges, totals.newTotal));
 		return saved;
+	}
+
+	private saveAgreement(updatedAgreement: PurchaseAgreement): void {
+		this.agreements.set(updatedAgreement.id, updatedAgreement);
+	}
+
+	private applyChangesToAgreement(
+		agreement: PurchaseAgreement,
+		changes: ChangeRequest['draftChanges'],
+		newTotal: number,
+	): PurchaseAgreement {
+		const lineItems = changes?.lineItems?.length ? changes.lineItems.map((li) => ({ ...li })) : agreement.lineItems;
+		return { ...agreement, lineItems, total: newTotal, endDate: changes?.newEndDate ?? agreement.endDate };
 	}
 
 	private getBudgetOrThrow(agreement: PurchaseAgreement): Budget {
 		const budget = this.budgets.get(agreement.budgetId);
 		if (!budget) throw Errors.notFound('Budget not found');
+		if (budget.orgCode !== agreement.orgCode || budget.currency !== agreement.currency) {
+			throw Errors.validation(
+				`Budget ${budget.id} (${budget.orgCode}, ${budget.currency}) does not match agreement ${agreement.id} ` +
+					`(${agreement.orgCode}, ${agreement.currency})`,
+			);
+		}
 		return budget;
 	}
 
 	private getAgreementOrThrow(cr: ChangeRequest): PurchaseAgreement {
 		const agreement = this.agreements.get(cr.agreementId);
-		if (!agreement) {
+		// An agreement from another org is treated as missing, like a cross-org CR.
+		if (!agreement || agreement.orgCode !== cr.orgCode) {
 			throw Errors.notFound('Agreement not found');
 		}
 		return agreement;
@@ -210,14 +234,25 @@ export class CrService {
 		return computeTotals(this.getAgreementOrThrow(cr), cr);
 	}
 
-	/** Route a PENDING_APPROVAL CR to the committee. All validation happens before any mutation. */
-	private routeToCommittee(cr: ChangeRequest, totals: ChangeRequest['totals'], userId: string, at: string, note: string): void {
-		assertTransition(cr.status, CrStatus.COMMITTEE_VOTING);
-		const committee = buildCommittee(this.committeeConfig);
-
-		cr.totals = totals;
-		cr.committee = committee;
+	/** Move a PENDING_APPROVAL CR to COMMITTEE_VOTING with an already-validated committee snapshot. */
+	private routeToCommittee(cr: ChangeRequest, committee: Committee, userId: string, at: string, note: string): void {
 		this.transition(cr, CrStatus.COMMITTEE_VOTING, CrAction.SEND_FOR_APPROVAL, userId, at, note);
+		cr.committee = committee;
+	}
+
+	private assertValidDraftChanges(changes: ChangeRequest['draftChanges']): void {
+		for (const li of changes?.lineItems ?? []) {
+			if (!li.sku) throw Errors.validation('Line item SKU is required');
+			if (!Number.isFinite(li.quantity) || li.quantity < 0) {
+				throw Errors.validation(`Line item ${li.sku}: quantity must be a non-negative number (got ${li.quantity})`);
+			}
+			if (!Number.isFinite(li.unitPrice) || li.unitPrice < 0) {
+				throw Errors.validation(`Line item ${li.sku}: unit price must be a non-negative number (got ${li.unitPrice})`);
+			}
+		}
+		if (changes?.newEndDate !== undefined && Number.isNaN(Date.parse(changes.newEndDate))) {
+			throw Errors.validation(`newEndDate is not a valid date (got ${changes.newEndDate})`);
+		}
 	}
 
 	/** Read a single CR. */
@@ -230,11 +265,21 @@ export class CrService {
 		return this.repo.list(user).filter((cr) => this.canRead(user, cr));
 	}
 
-	/** Recompute and persist totals for a CR (used by tests and before routing). Provided. */
+	/**
+	 * Recompute and persist totals for a CR. Only before a decision: once a CR is approved (or sent to
+	 * the committee) its totals are what was approved, and apply compares against them; terminal CRs
+	 * are immutable.
+	 */
 	recomputeTotals(user: ReqUser, id: string): ChangeRequest {
 		const cr = this.getOrThrow(user, id);
 		if (!hasScopedPolicy(user, PolicyAction.UPDATE, cr)) {
 			throw Errors.forbidden('Cannot recompute totals');
+		}
+		if (isTerminal(cr.status)) throw Errors.terminal(`Cannot recompute totals of a ${cr.status} change request`);
+		if (!RECOMPUTABLE_STATUSES.includes(cr.status)) {
+			throw Errors.illegalTransition(
+				`Cannot recompute totals of a ${cr.status} change request; its totals are already approved or under vote`,
+			);
 		}
 		cr.totals = this.getTotals(cr);
 		return this.repo.save(cr);

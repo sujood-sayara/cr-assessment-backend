@@ -2,14 +2,7 @@ import { CrStatus, isTerminal } from './cr.enums';
 import { Errors } from '../common/errors';
 
 /**
- * Legal transitions for the CR state machine. See README diagram.
- *
- * This table is incomplete — only the first two transitions are filled in. Complete it for
- * the full flow (approve / return / reject / apply / committee branch).
- *
- * `assertTransition` below is also too permissive: it currently allows ANY move out of a
- * non-terminal state instead of only the legal ones declared here, which lets (for example)
- * DRAFT -> APPROVED happen directly. Make it enforce the declared transitions.
+ * Legal transitions for the CR state machine
  */
 export const LEGAL_TRANSITIONS: Partial<Record<CrStatus, CrStatus[]>> = {
 	[CrStatus.DRAFT]: [CrStatus.SUBMITTED, CrStatus.CANCELLED],

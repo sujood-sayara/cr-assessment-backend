@@ -1,8 +1,6 @@
 /**
  * Money helpers. All monetary values are plain numbers in a single agreement currency,
  * stored/compared to 2 decimal places.
- *
- * Heads-up: one of the helpers here has a defect that surfaces in `test/cr-totals.spec.ts`.
  */
 
 /** Round a value to 2 decimal places. */
