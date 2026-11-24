@@ -50,7 +50,7 @@ export class CrService {
 		if (!hasScopedPolicy(user, PolicyAction.UPDATE, cr)) {
 			throw Errors.forbidden('Cannot submit');
 		}
-		this.assertValidDraftChanges(cr.draftChanges);
+		this.assertValidDraftChanges(cr.draftChanges, at);
 		this.transition(cr, CrStatus.SUBMITTED, CrAction.SUBMIT, user.id, at);
 		return this.repo.save(cr);
 	}
@@ -83,7 +83,6 @@ export class CrService {
 
 		const totals = this.getTotals(cr);
 		const committee = requiresCommittee(totals.delta) ? buildCommittee(this.committeeConfig) : undefined;
-
 
 		if (committee) {
 			const note = `|delta| ${Math.abs(totals.delta)} > ${COMMITTEE_DELTA_THRESHOLD}; routed to committee by approver`;
@@ -179,7 +178,7 @@ export class CrService {
 		if (!sameTotals(totals, cr.totals)) {
 			throw Errors.conflict(
 				`Agreement ${agreement.id} changed since this CR was approved (approved delta ${cr.totals.delta}, now ${totals.delta}); ` +
-				'cancel or reject it and raise a new CR',
+					'cancel or reject it and raise a new CR',
 			);
 		}
 		if (totals.delta > 0 && budget.balance < totals.delta) {
@@ -212,7 +211,7 @@ export class CrService {
 		if (budget.orgCode !== agreement.orgCode || budget.currency !== agreement.currency) {
 			throw Errors.validation(
 				`Budget ${budget.id} (${budget.orgCode}, ${budget.currency}) does not match agreement ${agreement.id} ` +
-				`(${agreement.orgCode}, ${agreement.currency})`,
+					`(${agreement.orgCode}, ${agreement.currency})`,
 			);
 		}
 		return budget;
@@ -241,7 +240,8 @@ export class CrService {
 		cr.committee = committee;
 	}
 
-	private assertValidDraftChanges(changes: ChangeRequest['draftChanges']): void {
+	/** `now` is the action time (`at`), so the check is deterministic and doesn't depend on the clock. */
+	private assertValidDraftChanges(changes: ChangeRequest['draftChanges'], now: string): void {
 		for (const li of changes?.lineItems ?? []) {
 			if (!li.sku) throw Errors.validation('Line item SKU is required');
 			if (!Number.isFinite(li.quantity) || li.quantity < 0) {
@@ -251,8 +251,15 @@ export class CrService {
 				throw Errors.validation(`Line item ${li.sku}: unit price must be a non-negative number (got ${li.unitPrice})`);
 			}
 		}
-		if (changes?.newEndDate !== undefined && Number.isNaN(Date.parse(changes.newEndDate))) {
-			throw Errors.validation(`newEndDate is not a valid date (got ${changes.newEndDate})`);
+		if (changes?.newEndDate !== undefined) {
+			const newEnd = Date.parse(changes.newEndDate);
+			if (Number.isNaN(newEnd)) {
+				throw Errors.validation(`newEndDate is not a valid date (got ${changes.newEndDate})`);
+			}
+			// An agreement can't be set to end in the past.
+			if (newEnd <= Date.parse(now)) {
+				throw Errors.validation(`newEndDate ${changes.newEndDate} must be in the future (now ${now})`);
+			}
 		}
 	}
 

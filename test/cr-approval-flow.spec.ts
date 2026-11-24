@@ -299,6 +299,26 @@ describe('draft validation', () => {
 		);
 	});
 
+	// "Now" is the action time AT = 2026-03-01T10:00Z.
+	it.each([
+		{ when: 'in the past', newEndDate: '2026-02-01' },
+		{ when: 'earlier today', newEndDate: '2026-03-01' },
+	])('should refuse a new end date $when', ({ newEndDate }) => {
+		const seedWithFullInfo = setup({ extraCrs: [makeCr('CR-OLD-DATE', { type: ['DURATION'], draftChanges: { newEndDate } })] });
+		expect(() => seedWithFullInfo.service.submit(seedWithFullInfo.u.alice, 'CR-OLD-DATE', AT)).toThrow(
+			expect.objectContaining({ code: 'VALIDATION', message: expect.stringMatching(/must be in the future/) }),
+		);
+		expect(seedWithFullInfo.service.get(seedWithFullInfo.u.mona, 'CR-OLD-DATE').status).toBe(CrStatus.DRAFT);
+	});
+
+	it('should accept a new end date in the future, even if it shortens the agreement', () => {
+		// AGR-1 ends 2026-12-31; 2026-06-30 is earlier than that but still after now.
+		const seedWithFullInfo = setup({
+			extraCrs: [makeCr('CR-NEW-DATE', { type: ['DURATION'], draftChanges: { newEndDate: '2026-06-30' } })],
+		});
+		expect(seedWithFullInfo.service.submit(seedWithFullInfo.u.alice, 'CR-NEW-DATE', AT).status).toBe(CrStatus.SUBMITTED);
+	});
+
 	it('quantity 0 and fractional quantities are allowed', () => {
 		const seedWithFullInfo = setup({
 			extraCrs: [
