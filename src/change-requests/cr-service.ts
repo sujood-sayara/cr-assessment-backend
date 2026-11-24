@@ -79,22 +79,23 @@ export class CrService {
 		if (!hasScopedPolicy(user, PolicyAction.APPROVE, cr)) {
 			throw Errors.forbidden('Cannot approve');
 		}
-		if (cr.createdBy === user.id) {
-			throw Errors.forbidden('Cannot approve your own change request');
-		}
 		assertTransition(cr.status, CrStatus.APPROVED);
 
 		const totals = this.getTotals(cr);
 		const committee = requiresCommittee(totals.delta) ? buildCommittee(this.committeeConfig) : undefined;
 
-		cr.totals = totals;
+
 		if (committee) {
 			const note = `|delta| ${Math.abs(totals.delta)} > ${COMMITTEE_DELTA_THRESHOLD}; routed to committee by approver`;
 			this.routeToCommittee(cr, committee, user.id, at, note);
 		} else {
+			if (cr.createdBy === user.id) {
+				throw Errors.forbidden('Cannot approve your own change request');
+			}
 			this.transition(cr, CrStatus.APPROVED, CrAction.APPROVE, user.id, at);
 			cr.approvals = [...cr.approvals, { userId: user.id, action: CrAction.APPROVE, at }];
 		}
+		cr.totals = totals;
 		return this.repo.save(cr);
 	}
 
@@ -178,7 +179,7 @@ export class CrService {
 		if (!sameTotals(totals, cr.totals)) {
 			throw Errors.conflict(
 				`Agreement ${agreement.id} changed since this CR was approved (approved delta ${cr.totals.delta}, now ${totals.delta}); ` +
-					'cancel or reject it and raise a new CR',
+				'cancel or reject it and raise a new CR',
 			);
 		}
 		if (totals.delta > 0 && budget.balance < totals.delta) {
@@ -211,7 +212,7 @@ export class CrService {
 		if (budget.orgCode !== agreement.orgCode || budget.currency !== agreement.currency) {
 			throw Errors.validation(
 				`Budget ${budget.id} (${budget.orgCode}, ${budget.currency}) does not match agreement ${agreement.id} ` +
-					`(${agreement.orgCode}, ${agreement.currency})`,
+				`(${agreement.orgCode}, ${agreement.currency})`,
 			);
 		}
 		return budget;
