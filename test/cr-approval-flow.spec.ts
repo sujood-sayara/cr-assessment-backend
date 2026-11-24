@@ -172,17 +172,6 @@ describe('apply: budget guard', () => {
 		expect(seedWithFullInfo.budgets.get('BUD-LOW').balance).toBe(100);
 	});
 
-	it('should let an approver reject an approved CR the budget cannot cover', () => {
-		const seedWithFullInfo = withBudget('BUD-LOW');
-		expect(() => seedWithFullInfo.service.apply(seedWithFullInfo.u.mona, 'CR-PENDING-SMALL', AT)).toThrow(
-			expect.objectContaining({ code: 'INSUFFICIENT_BUDGET' }),
-		);
-
-		const cr = seedWithFullInfo.service.reject(seedWithFullInfo.u.carl, 'CR-PENDING-SMALL', AT);
-		expect(cr.status).toBe(CrStatus.REJECTED);
-		expect(seedWithFullInfo.budgets.get('BUD-LOW').balance).toBe(100);
-	});
-
 	it('if the budget is topped up, the same approved CR can be applied later', () => {
 		const seedWithFullInfo = withBudget('BUD-LOW');
 		expect(() => seedWithFullInfo.service.apply(seedWithFullInfo.u.mona, 'CR-PENDING-SMALL', AT)).toThrow(
@@ -402,12 +391,26 @@ describe('reject and cancel', () => {
 		expect(seedWithFullInfo.service.cancel(seedWithFullInfo.u.alice, 'CR-DRAFT', AT).status).toBe(CrStatus.CANCELLED);
 	});
 
-	it('an approved CR can be rejected by an approver (revoke before apply)', () => {
+	// Judgment call: once approved, the decision is made; an approved CR is cancelled, not rejected.
+	it('should not reject an approved CR (it can only be cancelled)', () => {
 		const seedWithFullInfo = setup();
 		seedWithFullInfo.service.approve(seedWithFullInfo.u.mona, 'CR-PENDING-SMALL', AT);
-		const cr = seedWithFullInfo.service.reject(seedWithFullInfo.u.carl, 'CR-PENDING-SMALL', AT);
-		expect(cr.status).toBe(CrStatus.REJECTED);
-		expect(cr.audit.map((a) => a.action)).toEqual([CrAction.APPROVE, CrAction.REJECT]);
+		expect(() => seedWithFullInfo.service.reject(seedWithFullInfo.u.carl, 'CR-PENDING-SMALL', AT)).toThrow(
+			expect.objectContaining({ code: 'ILLEGAL_TRANSITION' }),
+		);
+		expect(seedWithFullInfo.service.get(seedWithFullInfo.u.mona, 'CR-PENDING-SMALL').status).toBe(CrStatus.APPROVED);
+	});
+
+	it('should not let a single approver overturn a committee approval', () => {
+		const seedWithFullInfo = setup();
+		const { mona, carl, dina } = seedWithFullInfo.u;
+		seedWithFullInfo.service.approve(mona, 'CR-PENDING-LARGE', AT);
+		seedWithFullInfo.service.castVote(carl, 'CR-PENDING-LARGE', 'APPROVE', AT);
+		seedWithFullInfo.service.castVote(dina, 'CR-PENDING-LARGE', 'APPROVE', AT);
+		expect(() => seedWithFullInfo.service.reject(mona, 'CR-PENDING-LARGE', AT)).toThrow(
+			expect.objectContaining({ code: 'ILLEGAL_TRANSITION' }),
+		);
+		expect(seedWithFullInfo.service.get(mona, 'CR-PENDING-LARGE').status).toBe(CrStatus.APPROVED);
 	});
 
 	it('an approved CR can be cancelled by its author', () => {

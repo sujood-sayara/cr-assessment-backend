@@ -178,7 +178,7 @@ export class CrService {
 		if (!sameTotals(totals, cr.totals)) {
 			throw Errors.conflict(
 				`Agreement ${agreement.id} changed since this CR was approved (approved delta ${cr.totals.delta}, now ${totals.delta}); ` +
-					'cancel or reject it and raise a new CR',
+					'cancel it and raise a new CR',
 			);
 		}
 		if (totals.delta > 0 && budget.balance < totals.delta) {
