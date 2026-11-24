@@ -14,7 +14,7 @@ The CR workflow is governed by user policies and permissions, which control who 
 Any proposed agreement changes trigger a totals recalculation, producing `baselineTotal`, `newTotal`, and `delta`. The `delta` determines the approval route: a single approver if `|delta| ≤ threshold`, or a committee requiring a majority vote followed by the head's confirmation. If the `delta` is positive, a budget check is also performed when applying the changes.
 
 Note: The workflow diagram is based on the CR transition table.
-![State machine diagram](images/state-diagram.svg)
+![State machine diagram](images/state-diagram.png)
 
 ## 3. Invariants I enforce (and how)
 <!-- Which properties your implementation guarantees, and where in the code each one is enforced. -->
